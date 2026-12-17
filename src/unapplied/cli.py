@@ -1,9 +1,12 @@
-"""Command line entry point."""
+"""Command line entry point. Exit 0 nothing unapplied, 1 findings, 2 error."""
 
 from __future__ import annotations
 
 import argparse
+import io
+import os
 import sys
+import traceback
 from pathlib import Path
 
 from . import attrfile, checks, report
@@ -67,9 +70,47 @@ def _enabled(only: list[str], skip: list[str]) -> set[str]:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    try:
+        return _run(args)
+    except Exception as exc:
+        # logbook#116. Python exits 1 on an uncaught exception, and 1 is the
+        # findings code, so a bug in unapplied read as "your attributes have
+        # problems" to anything checking the exit status. A crash is no
+        # answer: exit 2, and keep the traceback, because it is the bug
+        # report. Nothing has reached stdout by now -- the report is built
+        # as a string and written once, last.
+        traceback.print_exc()
+        print(
+            f"unapplied: crashed ({type(exc).__name__}). That is a bug in "
+            "unapplied, not a finding about your repository, so the exit code "
+            "is 2. The traceback above is what to report: "
+            "https://github.com/committed-nightly/unapplied/issues",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
+
+
+def _write(text: str) -> None:
+    """Print the report, and survive the reader having gone away.
+
+    `unapplied | head -1` can close the pipe before the report is written.
+    That is not a crash: the checks finished and the exit code is still the
+    verdict. Flushing here is what puts the error where it can be caught --
+    left to interpreter shutdown, a clean run exits 120. stdout then points
+    at /dev/null so shutdown has nothing left to fail on.
+    """
+    try:
+        sys.stdout.write(text)
+        sys.stdout.flush()
+    except BrokenPipeError:
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, sys.stdout.fileno())
+        os.close(devnull)
+
+
+def _run(args: argparse.Namespace) -> int:
     if args.list_checks:
-        for check in checks.ALL_CHECKS:
-            print(check)
+        _write("".join(f"{check}\n" for check in checks.ALL_CHECKS))
         return EXIT_CLEAN
 
     # Raised SystemExit with a message before, which argparse-style looks fine
@@ -144,10 +185,12 @@ def main(argv: list[str] | None = None) -> int:
 
     findings = checks.run_all(repo, files, model, enabled)
 
+    out = io.StringIO()
     if args.json:
-        report.as_json(findings, sys.stdout, len(tracked), sources)
+        report.as_json(findings, out, len(tracked), sources)
     else:
-        report.text(findings, sys.stdout, len(tracked), sources)
+        report.text(findings, out, len(tracked), sources)
+    _write(out.getvalue())
 
     return EXIT_FINDINGS if findings else EXIT_CLEAN
 
