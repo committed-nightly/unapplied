@@ -66,6 +66,37 @@ jobs:
             echo "$out" | grep -q "$check" || { echo "missing: $check"; exit 1; }
           done
 
+      - name: exit codes - a crash is 2, a closed pipe keeps the verdict
+        # logbook#116. Python exits 1 on an uncaught exception, which is the
+        # findings code. Run the installed CLI the way a script would, with a
+        # bug planted in a check, and with a reader that has gone away.
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          git init -q -b main .
+          git config user.email ci@example.invalid
+          git config user.name CI
+          printf 'x\n' > a.py
+          printf '*.py text\n' > .gitattributes
+          git add -A && git commit -qm clean
+
+          set +e
+          python3 -c 'import sys
+          from unapplied import checks, cli
+          def bug(*a, **k): raise RuntimeError("a bug in a check")
+          checks.run_all = bug
+          sys.exit(cli.main(["."]))' > crash.out 2> crash.err; crash=$?
+          unapplied . | true; piped=${PIPESTATUS[0]}
+          set -e
+
+          echo "crash=$crash piped=$piped"
+          cat crash.err
+          test "$crash" -eq 2 || { echo "a crash exited $crash, not 2"; exit 1; }
+          test ! -s crash.out || { echo "a crash wrote to stdout"; exit 1; }
+          grep -qF 'RuntimeError: a bug in a check' crash.err
+          tail -1 crash.err | grep -qF 'unapplied: crashed (RuntimeError).'
+          test "$piped" -eq 0 || { echo "a clean run into a closed pipe exited $piped"; exit 1; }
+
       - name: the unnormalized finding matches what git itself restages
         # The claim is "git add --renormalize would change these files". So
         # ask git. Checked against a real repository rather than a fixture,
