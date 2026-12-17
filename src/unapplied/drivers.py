@@ -9,9 +9,12 @@ a comment.
 from __future__ import annotations
 
 #: Built-in userdiff drivers, from gitattributes(5) under "Defining a custom
-#: hunk-header". Taken from git 2.55. CI cross-checks this list against the
-#: installed man page, so a git that grows a driver fails the suite rather
-#: than making the tool call a live driver dead.
+#: hunk-header". Taken from git 2.55, plus `swift` from git 2.56 -- which
+#: the cross-check below caught. CI checks this list against the installed
+#: man page, so a git that grows a driver fails the suite rather than making
+#: the tool call a live driver dead. A driver is never taken off the list for
+#: an older git: calling a dead driver live is a missed finding, calling a
+#: live one dead is a wrong one.
 BUILTIN_DIFF = frozenset(
     {
         "ada",
@@ -38,6 +41,7 @@ BUILTIN_DIFF = frozenset(
         "ruby",
         "rust",
         "scheme",
+        "swift",
         "tex",
     }
 )
