@@ -32,7 +32,10 @@ unapplied [PATH] [--only CHECK] [--skip CHECK] [--json]
 ```
 
 Exit status is `0` when nothing is unapplied, `1` when there are findings, `2`
-on an error.
+on an error. A crash is an error, not a finding: it exits `2` with the
+traceback on stderr and a last line saying it is a bug in `unapplied`. Piping
+into `head` doesn't change the code either. A clean run is `0` and findings are
+`1` whether or not the reader stayed for all of it.
 
 ## A real example
 
