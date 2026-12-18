@@ -97,6 +97,43 @@ jobs:
           tail -1 crash.err | grep -qF 'unapplied: crashed (RuntimeError).'
           test "$piped" -eq 0 || { echo "a clean run into a closed pipe exited $piped"; exit 1; }
 
+      - name: a sparse partial clone - blobs fetched once, or exit 2
+        # logbook#117. In a `--filter=blob:none --sparse` clone the files
+        # outside the cone have no blobs. Against GitHub, not a file:// fixture,
+        # because whether one batched fetch is accepted is the server's call.
+        # Then the same clone with fetching off must refuse, not pass clean.
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --filter=blob:none --sparse \
+            https://github.com/python/cpython /tmp/cpython
+          cd /tmp/cpython
+          git sparse-checkout set Doc
+          cp -r /tmp/cpython /tmp/cpython-nofetch
+
+          set +e
+          GIT_TRACE2_EVENT=/tmp/trace.json unapplied . > /tmp/out 2> /tmp/err; code=$?
+          set -e
+          cat /tmp/err
+          test "$code" -le 1 || { echo "exit $code on a partial clone"; exit 1; }
+          grep -qF 'fetching them from origin in one request' /tmp/err
+          fetches=$(python3 -c 'import json, sys
+          n = 0
+          for line in open("/tmp/trace.json"):
+              e = json.loads(line)
+              n += e.get("event") == "start" and "fetch" in e.get("argv", [])[1:4]
+          print(n)')
+          echo "fetch processes: $fetches"
+          test "$fetches" -eq 1
+
+          cd /tmp/cpython-nofetch
+          set +e
+          GIT_NO_LAZY_FETCH=1 unapplied . > /tmp/out 2> /tmp/err; code=$?
+          set -e
+          head -3 /tmp/err
+          test "$code" -eq 2 || { echo "exit $code with blobs missing, not 2"; exit 1; }
+          test ! -s /tmp/out
+          grep -qF 'GIT_NO_LAZY_FETCH is set' /tmp/err
+
       - name: the unnormalized finding matches what git itself restages
         # The claim is "git add --renormalize would change these files". So
         # ask git. Checked against a real repository rather than a fixture,

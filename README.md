@@ -127,6 +127,37 @@ That guard found two real bugs during development, on 8 of the 16 repositories
 it was first run against: the built-in `binary` macro was not being expanded,
 and directory patterns were being called dead.
 
+### Blobs it cannot read
+
+`unnormalized` and `lfs-not-pointer` read what is stored, not just what the
+attributes say. Before they run, the tool asks git which of the blobs they need
+are actually in the repository, without letting git fetch anything.
+
+In a partial clone (`--filter=blob:none`, usually with `--sparse`) the files
+outside the sparse checkout have no blobs, by design. The ones these two checks
+need are fetched from the promisor remote in one request, and the tool says so
+on stderr. Left to itself git fetches blobs one round trip at a time, and
+`ls-files --eol` asks for every one in the index, not just the ones that matter.
+On a `--depth 1 --filter=blob:none --sparse` clone of CPython with `Doc` checked
+out, that was 4,796 fetches and 25 minutes. Now it is one fetch of the 324 blobs
+`unnormalized` needs, and about a second, with the same report. Set
+`GIT_NO_LAZY_FETCH=1` and nothing is fetched.
+
+A blob that is still missing after that — a corrupt repository, a partial clone
+that cannot reach its remote, or `GIT_NO_LAZY_FETCH` — is exit `2`, with the
+files named and no findings at all:
+
+```
+unapplied: git cannot read what is stored for 1 file(s) that unnormalized must
+look at, so it cannot say whether their rules were applied, and no findings
+are reported:
+  w.txt
+Why: the objects are missing from this repository; `git fsck` will say more.
+To run the other checks anyway: unapplied --skip unnormalized
+```
+
+It used to read a missing blob as a clean one and exit `0`.
+
 ## What it will not tell you
 
 - **Macros defined outside the top-level file.** Git already rejects those by

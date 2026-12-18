@@ -6,6 +6,7 @@ thing computed here is bookkeeping.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,25 @@ class GitNotRun(GitFailed):
     """
 
 
-def _run(args: list[str], cwd: Path, check: bool = True) -> str:
+def _no_lazy_fetch() -> dict[str, str]:
+    """The environment for every git command that reads blob contents.
+
+    In a partial clone a missing blob is otherwise fetched behind the
+    command's back, one round trip per object -- 22 fetches for 22 files on a
+    sparse clone -- and when the fetch fails, `ls-files --eol` reports the
+    blob as `i/none` and exits 0 (logbook#117). Missing blobs are found and
+    fetched up front instead, in one batch; after that nothing fetches quietly.
+    """
+    return {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
+
+
+def _run(
+    args: list[str],
+    cwd: Path,
+    check: bool = True,
+    env: dict[str, str] | None = None,
+    stdin: str | None = None,
+) -> str:
     try:
         proc = subprocess.run(
             ["git", *args],
@@ -40,6 +59,8 @@ def _run(args: list[str], cwd: Path, check: bool = True) -> str:
             capture_output=True,
             text=True,
             errors="replace",
+            env=env,
+            input=stdin,
         )
     except OSError as exc:
         # subprocess raises out of _execute_child, before git runs at all, when
@@ -140,7 +161,9 @@ class Repo:
         return _check_attr_all(self.root, paths)
 
     def ls_files_eol(self) -> list[EolRecord]:
-        out = _run(["ls-files", "--eol", "-z"], self.root)
+        # Without lazy fetch: a blob that is not here reads as `i/none`, which
+        # is why every blob the caller needs is checked for first.
+        out = _run(["ls-files", "--eol", "-z"], self.root, env=_no_lazy_fetch())
         records = []
         for entry in out.split("\0"):
             if not entry:
@@ -180,7 +203,12 @@ class Repo:
         return proc.stdout[:size_limit]
 
     def blob_raw(self, path: str, size_limit: int = 512) -> bytes | None:
-        """The bytes stored in the index, with no filters applied."""
+        """The bytes stored in the index, with no filters applied.
+
+        None only when the path is not in the index. A blob git cannot read
+        raises: returning None for it too made the lfs-not-pointer check skip
+        the file and call the repository clean (logbook#117).
+        """
         oid = self.index_oid(path)
         if oid is None:
             return None
@@ -188,10 +216,88 @@ class Repo:
             ["git", "cat-file", "blob", oid],
             cwd=self.root,
             capture_output=True,
+            env=_no_lazy_fetch(),
         )
         if proc.returncode != 0:
-            return None
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            raise GitFailed(f"{path}: git cannot read its blob {oid}: {err}")
         return proc.stdout[:size_limit]
+
+    def index_blobs(self) -> dict[str, list[str]]:
+        """{path: [blob ids]} for every index entry that is a blob.
+
+        A list, because a conflicted path has one entry per stage. Submodules
+        are left out: a gitlink names a commit in another repository, and its
+        absence here is normal.
+        """
+        out = _run(["ls-files", "-s", "-z"], self.root)
+        blobs: dict[str, list[str]] = {}
+        for entry in out.split("\0"):
+            if not entry:
+                continue
+            fields, _, path = entry.partition("\t")
+            mode, oid, _stage = fields.split()
+            if mode == "160000":
+                continue
+            blobs.setdefault(path, []).append(oid)
+        return blobs
+
+    def missing_objects(self, oids: set[str]) -> set[str]:
+        """The objects in `oids` that are not in this repository, asked
+        without fetching anything."""
+        if not oids:
+            return set()
+        out = _run(
+            ["cat-file", "--batch-check"],
+            self.root,
+            env=_no_lazy_fetch(),
+            stdin="".join(f"{oid}\n" for oid in sorted(oids)),
+        )
+        return {
+            line.split()[0] for line in out.splitlines() if line.endswith(" missing")
+        }
+
+    def promisor_remotes(self) -> list[str]:
+        """Remotes a partial clone may fetch missing objects from, in the
+        order git asks them: extensions.partialClone's first."""
+        names: list[str] = []
+        first = self.config_get("extensions.partialClone")
+        if first:
+            names.append(first)
+        proc = subprocess.run(
+            ["git", "config", "--get-regexp", r"^remote\..*\.promisor$"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+        )
+        for line in proc.stdout.splitlines():
+            key, _, value = line.partition(" ")
+            name = key[len("remote.") : -len(".promisor")]
+            if value.strip().lower() in ("true", "yes", "on", "1") and name not in names:
+                names.append(name)
+        return names
+
+    def fetch_objects(self, remote: str, oids: set[str]) -> None:
+        """Fetch these objects from a promisor remote in one request.
+
+        The same command git runs for itself when it lazily fetches, given
+        every id at once instead of one per invocation.
+        """
+        _run(
+            [
+                "-c",
+                "fetch.negotiationAlgorithm=noop",
+                "fetch",
+                remote,
+                "--no-tags",
+                "--no-write-fetch-head",
+                "--recurse-submodules=no",
+                "--filter=blob:none",
+                "--stdin",
+            ],
+            self.root,
+            stdin="".join(f"{oid}\n" for oid in sorted(oids)),
+        )
 
     def index_oid(self, path: str) -> str | None:
         proc = subprocess.run(
