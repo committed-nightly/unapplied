@@ -183,7 +183,17 @@ def _run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
 
-    findings = checks.run_all(repo, files, model, enabled)
+    needed = checks.blobs_needed(model, enabled)
+    try:
+        unreadable, why = _fetch_or_name_missing(repo, needed)
+        if not unreadable:
+            findings = checks.run_all(repo, files, model, enabled)
+    except GitFailed as exc:
+        print(f"unapplied: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    if unreadable:
+        _refuse_unreadable(needed, unreadable, why)
+        return EXIT_ERROR
 
     out = io.StringIO()
     if args.json:
@@ -193,6 +203,106 @@ def _run(args: argparse.Namespace) -> int:
     _write(out.getvalue())
 
     return EXIT_FINDINGS if findings else EXIT_CLEAN
+
+
+def _fetch_or_name_missing(
+    repo: Repo, needed: dict[str, set[str]]
+) -> tuple[list[str], str]:
+    """The needed paths whose blob git cannot read, and why.
+
+    logbook#117: unnormalized and lfs-not-pointer took an unreadable blob as
+    nothing to report, so a corrupt repository or a sparse partial clone with
+    no network was "nothing unapplied", exit 0. A partial clone is allowed to
+    be missing blobs, so those are fetched -- once, all together -- and only
+    what is still missing afterwards is a reason to stop.
+    """
+    if not needed:
+        return [], ""
+    blobs = repo.index_blobs()
+    wanted = {oid for path in needed for oid in blobs.get(path, [])}
+    missing = repo.missing_objects(wanted)
+    if not missing:
+        return [], ""
+
+    why = "the objects are missing from this repository; `git fsck` will say more"
+    remotes = repo.promisor_remotes()
+    if remotes and os.environ.get("GIT_NO_LAZY_FETCH", "") not in ("", "0"):
+        why = (
+            "this is a partial clone without them, and GIT_NO_LAZY_FETCH is set, "
+            "so they were not fetched"
+        )
+    elif remotes:
+        print(
+            f"unapplied: this partial clone does not have {len(missing)} blob(s) "
+            f"that {_checks_named(needed, missing, blobs)} need; fetching them "
+            f"from {remotes[0]} in one request",
+            file=sys.stderr,
+        )
+        failures = []
+        for remote in remotes:
+            try:
+                repo.fetch_objects(remote, missing)
+            except GitFailed as exc:
+                failures.append(f"{remote}: {_git_complaint(str(exc))}")
+            missing = repo.missing_objects(missing)
+            if not missing:
+                return [], ""
+        why = "this is a partial clone without them, and fetching them failed -- " + (
+            "; ".join(failures) or "the fetch succeeded but did not bring them"
+        )
+
+    unreadable = sorted(
+        path for path in needed if any(oid in missing for oid in blobs.get(path, []))
+    )
+    return unreadable, why
+
+
+def _checks_named(
+    needed: dict[str, set[str]], missing: set[str], blobs: dict[str, list[str]]
+) -> str:
+    names = {
+        check
+        for path, wanted_by in needed.items()
+        if any(oid in missing for oid in blobs.get(path, []))
+        for check in wanted_by
+    }
+    return " and ".join(c for c in checks.CONTENT_CHECKS if c in names)
+
+
+def _git_complaint(text: str) -> str:
+    """git's first `fatal:` or `error:` line -- the cause. A failed fetch ends
+    with "Please make sure you have the correct access rights / and the
+    repository exists.", which is advice, not what went wrong."""
+    for line in text.splitlines():
+        line = line.strip()
+        for marker in ("fatal: ", "error: "):
+            if marker in line:
+                return line[line.index(marker) + len(marker) :].rstrip(".")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1].rstrip(".") if lines else "no message from git"
+
+
+def _refuse_unreadable(
+    needed: dict[str, set[str]], unreadable: list[str], why: str
+) -> None:
+    """Say which files, and that no findings are reported -- not even the
+    ones that did not need a blob. A report missing part of what it claims
+    to have checked reads as a complete one."""
+    names = sorted({c for path in unreadable for c in needed[path]})
+    shown = " and ".join(c for c in checks.CONTENT_CHECKS if c in names)
+    skips = " ".join(f"--skip {c}" for c in checks.CONTENT_CHECKS if c in names)
+    print(
+        f"unapplied: git cannot read what is stored for {len(unreadable)} "
+        f"file(s) that {shown} must look at, so it cannot say whether their "
+        "rules were applied, and no findings are reported:",
+        file=sys.stderr,
+    )
+    for path in unreadable[:20]:
+        print(f"  {path}", file=sys.stderr)
+    if len(unreadable) > 20:
+        print(f"  ... and {len(unreadable) - 20} more", file=sys.stderr)
+    print(f"Why: {why}.", file=sys.stderr)
+    print(f"To run the other checks anyway: unapplied {skips}", file=sys.stderr)
 
 
 if __name__ == "__main__":  # pragma: no cover

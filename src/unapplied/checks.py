@@ -332,6 +332,31 @@ def check_lfs_pointers(repo: Repo, model: Model) -> list[Finding]:
     return out
 
 
+#: The checks that read what is stored, not just what the attributes say.
+CONTENT_CHECKS = ("unnormalized", "lfs-not-pointer")
+
+
+def blobs_needed(model: Model, enabled: set[str]) -> dict[str, set[str]]:
+    """{path: checks that read its stored blob}, for the enabled checks.
+
+    Only the paths a check would actually look at. In a sparse partial clone
+    that is the difference between fetching the files under `* text=auto`
+    and fetching the whole tree.
+    """
+    needed: dict[str, set[str]] = {}
+    for path, attrs in model.winners.items():
+        if "unnormalized" in enabled and ("text" in attrs or "eol" in attrs):
+            text = attrs.get("text")
+            # -text means never converted, so the check skips it unread.
+            if text is None or _resolved_value(model, text, "text") != "unset":
+                needed.setdefault(path, set()).add("unnormalized")
+        if "lfs-not-pointer" in enabled:
+            line = attrs.get("filter")
+            if line is not None and _resolved_value(model, line, "filter") == "lfs":
+                needed.setdefault(path, set()).add("lfs-not-pointer")
+    return needed
+
+
 def _resolved_value(model: Model, line: AttrLine, name: str) -> str | None:
     for assignment in reversed(model.assignments_of(line)):
         if assignment.name == name:
