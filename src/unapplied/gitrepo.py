@@ -242,6 +242,47 @@ class Repo:
             blobs.setdefault(path, []).append(oid)
         return blobs
 
+    def attributes_blobs(self, paths: list[str]) -> dict[str, str]:
+        """{path: blob id} of the index copy git reads attributes from.
+
+        Stage 0, or stage 2 ("ours") for a conflicted path -- the entry attr.c
+        reads in the middle of a merge. A path with neither is left out.
+        """
+        if not paths:
+            return {}
+        # Literal: a directory named `a[1]` is not a glob here.
+        out = _run(
+            ["--literal-pathspecs", "ls-files", "-s", "-z", "--", *paths], self.root
+        )
+        wanted = set(paths)
+        by_stage: dict[str, dict[str, str]] = {}
+        for entry in out.split("\0"):
+            if not entry:
+                continue
+            fields, _, path = entry.partition("\t")
+            _mode, oid, stage = fields.split()
+            if path in wanted:
+                by_stage.setdefault(path, {})[stage] = oid
+        return {
+            path: stages.get("0") or stages["2"]
+            for path, stages in by_stage.items()
+            if "0" in stages or "2" in stages
+        }
+
+    def blob_text(self, oid: str) -> str:
+        """A whole blob as text, without fetching it. Raises when git cannot
+        read it, so a missing attributes file is never read as an empty one."""
+        proc = subprocess.run(
+            ["git", "cat-file", "blob", oid],
+            cwd=self.root,
+            capture_output=True,
+            env=_no_lazy_fetch(),
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            raise GitFailed(f"git cannot read blob {oid}: {err}")
+        return proc.stdout.decode("utf-8", "replace")
+
     def missing_objects(self, oids: set[str]) -> set[str]:
         """The objects in `oids` that are not in this repository, asked
         without fetching anything."""

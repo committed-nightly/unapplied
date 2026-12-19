@@ -127,6 +127,21 @@ That guard found two real bugs during development, on 8 of the 16 repositories
 it was first run against: the built-in `binary` macro was not being expanded,
 and directory patterns were being called dead.
 
+It found a third on a sparse clone of git/git. A `.gitattributes` outside the
+sparse checkout isn't in the worktree, and git reads it from the index
+instead. So does this tool now. The rule, checked against git 2.56: the worktree
+copy if git can open it, the index copy if not. That covers sparse cones, a
+sparse index, non-cone patterns, and a file deleted but not yet committed.
+Mid-merge the index copy is stage 2, "ours". In a partial clone those blobs are
+fetched in one request before git is asked anything, the same way as the
+content blobs below. If they can't be read, it is exit `2` with the files named:
+
+```
+unapplied: 15 .gitattributes file(s) are not in this worktree, so git reads
+them from the index -- and cannot read what is stored there. Without them this
+tool cannot know which rules apply, so nothing was checked:
+```
+
 ### Blobs it cannot read
 
 `unnormalized` and `lfs-not-pointer` read what is stored, not just what the

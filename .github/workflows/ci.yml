@@ -134,6 +134,51 @@ jobs:
           test ! -s /tmp/out
           grep -qF 'GIT_NO_LAZY_FETCH is set' /tmp/err
 
+      - name: a sparse clone with nested attributes files - read from the index
+        # logbook#118. git/git has .gitattributes in 15 directories outside
+        # Documentation. git reads those from the index; this tool used to skip
+        # them and then refuse the run as its own bug. The sparse report must
+        # equal the full checkout's, and with fetching off it must refuse
+        # by naming them.
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 https://github.com/git/git /tmp/git-full
+          git clone -q --depth 1 --filter=blob:none --sparse \
+            https://github.com/git/git /tmp/git-sparse
+          cd /tmp/git-sparse
+          test "$(git rev-parse HEAD)" = "$(git -C /tmp/git-full rev-parse HEAD)"
+          git sparse-checkout set Documentation
+          cp -r /tmp/git-sparse /tmp/git-nofetch
+          test ! -e git-gui/.gitattributes
+
+          set +e
+          (cd /tmp/git-full && unapplied .) > /tmp/full.out 2> /tmp/full.err
+          GIT_TRACE2_EVENT=/tmp/git-trace.json unapplied . > /tmp/sparse.out 2> /tmp/sparse.err; code=$?
+          set -e
+          cat /tmp/sparse.err
+          test "$code" -le 1 || { echo "exit $code on a sparse clone"; exit 1; }
+          grep -qF 'blob(s) that git reads attributes from' /tmp/sparse.err
+          diff /tmp/full.out /tmp/sparse.out
+          echo "sparse report = full report, $(wc -l < /tmp/sparse.out) lines"
+          fetches=$(python3 -c 'import json
+          n = 0
+          for line in open("/tmp/git-trace.json"):
+              e = json.loads(line)
+              n += e.get("event") == "start" and "fetch" in e.get("argv", [])[1:4]
+          print(n)')
+          echo "fetch processes: $fetches"
+          test "$fetches" -le 2
+
+          cd /tmp/git-nofetch
+          set +e
+          GIT_NO_LAZY_FETCH=1 unapplied . > /tmp/out 2> /tmp/err; code=$?
+          set -e
+          head -3 /tmp/err
+          test "$code" -eq 2 || { echo "exit $code with attributes missing, not 2"; exit 1; }
+          test ! -s /tmp/out
+          grep -qF '.gitattributes file(s) are not in this worktree' /tmp/err
+          grep -qF '  git-gui/.gitattributes' /tmp/err
+
       - name: the unnormalized finding matches what git itself restages
         # The claim is "git add --renormalize would change these files". So
         # ask git. Checked against a real repository rather than a fixture,

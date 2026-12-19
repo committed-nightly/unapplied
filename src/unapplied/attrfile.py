@@ -8,6 +8,7 @@ git's job, not this module's; see `match.py`.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -254,37 +255,72 @@ def _parse_assignment(token: str) -> Assignment | None:
     return Assignment(name=name, value=value)
 
 
-def discover(root: Path, git_dir: Path, tracked: set[str], attributes_file: str | None) -> list[AttrFile]:
+def in_tree_sources(tracked: set[str]) -> list[str]:
+    """The tracked .gitattributes files, shallowest first."""
+    return sorted(
+        (p for p in tracked if p == ".gitattributes" or p.endswith("/.gitattributes")),
+        key=lambda p: (p.count("/"), p),
+    )
+
+
+def read_worktree(path: Path) -> str | None:
+    """The file's text, or None when git would not get it from the worktree
+    either. git opens the file and, if that fails for any reason, goes to the
+    index (attr.c, read_attr(), the check-in direction)."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
+def not_in_worktree(root: Path, tracked: set[str]) -> list[str]:
+    """Tracked .gitattributes files the worktree cannot supply -- outside a
+    sparse checkout's cone, or deleted and not yet committed. git reads
+    these from the index, so this tool has to as well (logbook#118)."""
+    return [rel for rel in in_tree_sources(tracked) if read_worktree(root / rel) is None]
+
+
+def discover(
+    root: Path,
+    git_dir: Path,
+    tracked: set[str],
+    attributes_file: str | None,
+    read_index: Callable[[str], str | None] | None = None,
+) -> list[AttrFile]:
     """Every gitattributes source git will read, lowest precedence first.
 
     Order is git's: core.attributesFile, then the toplevel .gitattributes,
     then each deeper directory, then $GIT_DIR/info/attributes last -- which
     verifiably outranks even the deepest directory (git 2.55).
+
+    An in-tree file comes from the worktree when it is there and from the
+    index when it is not, which is the order `git check-attr` uses: verified
+    against git 2.56 for a sparse cone (with and without a sparse index), a
+    non-cone sparse checkout, and a plain `rm`. When both exist and differ,
+    the worktree wins. `read_index` gives the index copy of a tracked path;
+    without it a file missing from the worktree is skipped, as it was before.
     """
-    sources: list[tuple[str, str, Path]] = []
+    sources: list[tuple[str, str, Path, bool]] = []
 
     if attributes_file:
         expanded = Path(attributes_file).expanduser()
         if expanded.is_file():
-            sources.append((str(expanded), "", expanded))
+            sources.append((str(expanded), "", expanded, False))
 
-    in_tree = sorted(
-        (p for p in tracked if p == ".gitattributes" or p.endswith("/.gitattributes")),
-        key=lambda p: (p.count("/"), p),
-    )
-    for rel in in_tree:
+    for rel in in_tree_sources(tracked):
         base = rel[: -len(".gitattributes")].rstrip("/")
-        sources.append((rel, base, root / rel))
+        sources.append((rel, base, root / rel, True))
 
     info = git_dir / "info" / "attributes"
     if info.is_file():
-        sources.append(("$GIT_DIR/info/attributes", "", info))
+        sources.append(("$GIT_DIR/info/attributes", "", info, False))
 
     files = []
-    for rank, (display, base, path) in enumerate(sources):
-        try:
-            text = path.read_text(encoding="utf-8", errors="replace")
-        except OSError:
+    for rank, (display, base, path, in_index) in enumerate(sources):
+        text = read_worktree(path)
+        if text is None and in_index and read_index is not None:
+            text = read_index(display)
+        if text is None:
             continue
         files.append(parse(text, display, base, rank))
     return files
