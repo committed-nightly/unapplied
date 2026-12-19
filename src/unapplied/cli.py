@@ -150,7 +150,11 @@ def _run(args: argparse.Namespace) -> int:
             repo.git_dir(),
             set(tracked),
             repo.config_get("core.attributesFile"),
-            read_index=lambda path: repo.blob_text(index_copies[path]),
+            # No entry: a conflict with no stage 0 or 2 (deleted on our
+            # side). attr.c reads nothing from it, and nor does this.
+            read_index=lambda path: (
+                repo.blob_text(index_copies[path]) if path in index_copies else None
+            ),
         )
     except GitFailed as exc:
         print(f"unapplied: {exc}", file=sys.stderr)

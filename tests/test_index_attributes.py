@@ -126,6 +126,28 @@ def test_a_conflicted_file_is_read_from_ours(repo):
     assert r.blob_text(blobs["far/.gitattributes"]) == "*.txt whitespace=ours\n"
 
 
+def test_a_conflict_deleted_on_our_side_reads_nothing(repo, run):
+    """Only stages 1 and 3: git applies none of that file, and the run must
+    not crash looking for an entry that is not there."""
+    _nested(repo)
+    repo.git("checkout", "-q", "-b", "other")
+    repo.write("far/.gitattributes", "*.txt whitespace=theirs\n")
+    repo.commit("theirs")
+    repo.git("checkout", "-q", "main")
+    repo.git("rm", "-q", "far/.gitattributes")
+    repo.commit("ours deletes it")
+    subprocess.run(["git", "merge", "-q", "other"], cwd=repo.path, capture_output=True)
+    (repo.path / "far" / ".gitattributes").unlink()
+    stages = repo.git("ls-files", "-s", "far/.gitattributes")
+    assert [line.split()[2] for line in stages.splitlines()] == ["1", "3"]
+    assert "whitespace: unspecified" in _run_git_check_attr(repo.path, "far/f.txt")
+
+    code, out, err = run(repo.path)
+
+    assert code == EXIT_CLEAN, err
+    assert "crashed" not in err
+
+
 def test_an_unreadable_index_copy_is_exit_2_naming_it(repo, run):
     _nested(repo)
     repo.git("sparse-checkout", "set", "keep")

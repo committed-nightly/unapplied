@@ -285,7 +285,7 @@ def discover(
     git_dir: Path,
     tracked: set[str],
     attributes_file: str | None,
-    read_index: Callable[[str], str] | None = None,
+    read_index: Callable[[str], str | None] | None = None,
 ) -> list[AttrFile]:
     """Every gitattributes source git will read, lowest precedence first.
 
