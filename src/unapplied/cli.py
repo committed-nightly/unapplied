@@ -7,6 +7,7 @@ import io
 import os
 import sys
 import traceback
+from collections.abc import Callable
 from pathlib import Path
 
 from . import attrfile, checks, report
@@ -129,11 +130,27 @@ def _run(args: argparse.Namespace) -> int:
 
     try:
         tracked = repo.tracked_files()
+        # logbook#118: git reads a tracked .gitattributes the worktree does
+        # not have from the index -- every one outside a sparse cone. In a
+        # partial clone their blobs may not be here; they are fetched with
+        # the rest, once, before anything asks git about attributes, since
+        # check-attr would otherwise fetch each one by itself.
+        absent = attrfile.not_in_worktree(repo.root, set(tracked))
+        index_copies = repo.attributes_blobs(absent)
+        unreadable, why = _fetch_missing(
+            repo,
+            {path: [oid] for path, oid in index_copies.items()},
+            lambda _missing: "git reads attributes from",
+        )
+        if unreadable:
+            _refuse_unreadable_attributes(unreadable, why)
+            return EXIT_ERROR
         files = attrfile.discover(
             repo.root,
             repo.git_dir(),
             set(tracked),
             repo.config_get("core.attributesFile"),
+            read_index=lambda path: repo.blob_text(index_copies[path]),
         )
     except GitFailed as exc:
         print(f"unapplied: {exc}", file=sys.stderr)
@@ -219,7 +236,25 @@ def _fetch_or_name_missing(
     if not needed:
         return [], ""
     blobs = repo.index_blobs()
-    wanted = {oid for path in needed for oid in blobs.get(path, [])}
+    return _fetch_missing(
+        repo,
+        {path: blobs.get(path, []) for path in needed},
+        lambda missing: f"{_checks_named(needed, missing, blobs)} need",
+    )
+
+
+def _fetch_missing(
+    repo: Repo,
+    blobs: dict[str, list[str]],
+    purpose: Callable[[set[str]], str],
+) -> tuple[list[str], str]:
+    """Fetch the blobs this repository is missing, in one request per
+    promisor remote. Returns the paths still unreadable afterwards, and why.
+    `purpose` finishes "does not have N blob(s) that ..." for the progress
+    line, given the missing ids."""
+    if not blobs:
+        return [], ""
+    wanted = {oid for oids in blobs.values() for oid in oids}
     missing = repo.missing_objects(wanted)
     if not missing:
         return [], ""
@@ -234,7 +269,7 @@ def _fetch_or_name_missing(
     elif remotes:
         print(
             f"unapplied: this partial clone does not have {len(missing)} blob(s) "
-            f"that {_checks_named(needed, missing, blobs)} need; fetching them "
+            f"that {purpose(missing)}; fetching them "
             f"from {remotes[0]} in one request",
             file=sys.stderr,
         )
@@ -252,7 +287,7 @@ def _fetch_or_name_missing(
         )
 
     unreadable = sorted(
-        path for path in needed if any(oid in missing for oid in blobs.get(path, []))
+        path for path, oids in blobs.items() if any(oid in missing for oid in oids)
     )
     return unreadable, why
 
@@ -303,6 +338,23 @@ def _refuse_unreadable(
         print(f"  ... and {len(unreadable) - 20} more", file=sys.stderr)
     print(f"Why: {why}.", file=sys.stderr)
     print(f"To run the other checks anyway: unapplied {skips}", file=sys.stderr)
+
+
+def _refuse_unreadable_attributes(unreadable: list[str], why: str) -> None:
+    """Not the same refusal as for content: every check depends on what the
+    attributes are, so there is nothing to skip past."""
+    print(
+        f"unapplied: {len(unreadable)} .gitattributes file(s) are not in this "
+        "worktree, so git reads them from the index -- and cannot read what "
+        "is stored there. Without them this tool cannot know which rules "
+        "apply, so nothing was checked:",
+        file=sys.stderr,
+    )
+    for path in unreadable[:20]:
+        print(f"  {path}", file=sys.stderr)
+    if len(unreadable) > 20:
+        print(f"  ... and {len(unreadable) - 20} more", file=sys.stderr)
+    print(f"Why: {why}.", file=sys.stderr)
 
 
 if __name__ == "__main__":  # pragma: no cover
