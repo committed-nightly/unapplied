@@ -161,6 +161,20 @@ def _run(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     sources = [f.source for f in files]
+    untracked = [f.source for f in files if f.untracked]
+    if untracked:
+        # logbook#119. git reads these, so the model must, and findings from
+        # them are reported like any other. Said once here because the
+        # findings that follow may be about rules nobody has committed.
+        print(
+            f"unapplied: {len(untracked)} .gitattributes file(s) git reads are "
+            "not tracked; they are checked as they stand in the worktree:",
+            file=sys.stderr,
+        )
+        for path in untracked[:20]:
+            print(f"  {path}", file=sys.stderr)
+        if len(untracked) > 20:
+            print(f"  ... and {len(untracked) - 20} more", file=sys.stderr)
     if not files:
         print(
             "unapplied: no gitattributes files in this repository, so there is "
@@ -218,9 +232,9 @@ def _run(args: argparse.Namespace) -> int:
 
     out = io.StringIO()
     if args.json:
-        report.as_json(findings, out, len(tracked), sources)
+        report.as_json(findings, out, len(tracked), sources, untracked)
     else:
-        report.text(findings, out, len(tracked), sources)
+        report.text(findings, out, len(tracked), sources, untracked)
     _write(out.getvalue())
 
     return EXIT_FINDINGS if findings else EXIT_CLEAN

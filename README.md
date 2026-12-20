@@ -142,6 +142,31 @@ them from the index -- and cannot read what is stored there. Without them this
 tool cannot know which rules apply, so nothing was checked:
 ```
 
+It found a fourth when someone wrote a new nested attributes file and ran the
+tool before `git add`. git reads a `.gitattributes` whether or not it is
+tracked, and whether or not it is ignored. This tool now does the same, for
+every directory holding a tracked file. It says so on stderr, and a clean run
+marks the file `(untracked)`. Findings from it are reported like any other.
+Where the message would say the rule "was added after they were committed", it
+says the rule is not committed yet. Before that commit is the best time to
+find out:
+
+```
+$ printf '* text=auto\n' > .gitattributes      # not added yet
+$ unapplied .
+unapplied: 1 .gitattributes file(s) git reads are not tracked; they are checked as they stand in the worktree:
+  .gitattributes
+.gitattributes:1: unnormalized: 1 file(s) this rule covers are still stored with CRLF in the index -- this rule is not committed yet, and committing it will not change them: run `git add --renormalize .` and commit the result with it
+    windows.txt (crlf)
+```
+
+It used to say there were no gitattributes files and exit `0`.
+
+Like git, it doesn't follow a symlinked `.gitattributes` in the tree. An
+untracked one is skipped. For a tracked one git reads the index blob, which is
+the link's target path, and so does this tool. `core.attributesFile` and
+`$GIT_DIR/info/attributes` are followed, as git follows them.
+
 ### Blobs it cannot read
 
 `unnormalized` and `lfs-not-pointer` read what is stored, not just what the
