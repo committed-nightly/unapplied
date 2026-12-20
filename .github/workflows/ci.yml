@@ -179,6 +179,54 @@ jobs:
           grep -qF '.gitattributes file(s) are not in this worktree' /tmp/err
           grep -qF '  git-gui/.gitattributes' /tmp/err
 
+      - name: an untracked or ignored .gitattributes - read, as git reads it
+        # logbook#119. git reads <dir>/.gitattributes whether or not it is
+        # tracked. This tool used to read only tracked ones: a rule written
+        # and not yet added was "no gitattributes files", exit 0, or refused
+        # as a bug in unapplied. git/git with its 15 nested files untracked
+        # must give the tracked run's findings.
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d)"
+          git init -q -b main .
+          git config user.email ci@example.invalid
+          git config user.name CI
+          git config core.autocrlf false
+          printf 'a\r\nb\r\n' > windows.txt
+          git add -A && git commit -qm "files first"
+          printf '* text=auto\n' > .gitattributes      # written, not added
+
+          set +e
+          unapplied . > /tmp/out 2> /tmp/err; code=$?
+          set -e
+          cat /tmp/err /tmp/out
+          test "$code" -eq 1 || { echo "exit $code with an uncommitted text=auto, not 1"; exit 1; }
+          grep -qF '.gitattributes:1: unnormalized' /tmp/out
+          grep -qF 'this rule is not committed yet' /tmp/out
+          grep -qF "git reads are not tracked" /tmp/err
+
+          git clone -q --depth 1 https://github.com/git/git /tmp/git-untracked
+          cd /tmp/git-untracked
+          set +e
+          unapplied . > /tmp/tracked.out; code=$?
+          set -e
+          test "$code" -le 1
+          n=$(git ls-files | grep -c '/\.gitattributes$' || true)
+          test "$n" -gt 0 || { echo "git/git has no nested .gitattributes any more"; exit 1; }
+          git ls-files -z | grep -z '/\.gitattributes$' | xargs -0 git rm -q --cached
+          git ls-files -z | grep -z '/\.gitattributes$' | head -c1 | grep -q . && exit 1
+          set +e
+          unapplied . > /tmp/untracked.out 2> /tmp/untracked.err; code=$?
+          set -e
+          head -3 /tmp/untracked.err
+          test "$code" -le 1 || { echo "exit $code with $n untracked attributes files"; exit 1; }
+          grep -qF "$n .gitattributes file(s) git reads are not tracked" /tmp/untracked.err
+          # the tracked-file count in never-matches drops by $n; nothing else may change
+          sed -E 's/\([0-9]+ files and/(N files and/' /tmp/tracked.out > /tmp/a
+          sed -E 's/\([0-9]+ files and/(N files and/' /tmp/untracked.out > /tmp/b
+          diff /tmp/a /tmp/b
+          echo "$n untracked: same $(wc -l < /tmp/b)-line report as tracked"
+
       - name: the unnormalized finding matches what git itself restages
         # The claim is "git add --renormalize would change these files". So
         # ask git. Checked against a real repository rather than a fixture,
