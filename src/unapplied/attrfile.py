@@ -7,6 +7,7 @@ git's job, not this module's; see `match.py`.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -144,6 +145,9 @@ class AttrFile:
     #: names defined by [attr] lines in this file, mapped to their attributes
     macros: dict[str, tuple[Assignment, ...]]
     unparsed: list[tuple[int, str, str]]  # lineno, raw, why
+    #: read from the worktree with no index entry behind it -- written and
+    #: not yet added, or ignored (logbook#119)
+    untracked: bool = False
 
 
 def _split_tokens(line: str) -> list[str] | None:
@@ -266,11 +270,49 @@ def in_tree_sources(tracked: set[str]) -> list[str]:
 def read_worktree(path: Path) -> str | None:
     """The file's text, or None when git would not get it from the worktree
     either. git opens the file and, if that fails for any reason, goes to the
-    index (attr.c, read_attr(), the check-in direction)."""
+    index (attr.c, read_attr(), the check-in direction).
+
+    git opens in-tree attributes files without following a symlink, so a
+    symlinked .gitattributes is not read from the worktree -- verified
+    against git 2.56, which warns "unable to access" and moves on to the
+    index. Following it would read rules git never sees.
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        return path.read_text(encoding="utf-8", errors="replace")
+        fd = os.open(path, flags)
     except OSError:
         return None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            data = handle.read()
+    except OSError:  # a directory opens on some systems and fails to read
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def untracked_sources(root: Path, tracked: set[str]) -> list[str]:
+    """The .gitattributes files git reads that are not in the index,
+    shallowest first (logbook#119).
+
+    git looks for `<dir>/.gitattributes` in every directory on the way to a
+    path and does not care whether it is tracked or ignored. The only paths
+    this tool asks about are tracked, so the directories that matter are
+    the ones holding a tracked path -- an attributes file in a directory of
+    untracked scratch applies to nothing that is asked about.
+    """
+    dirs = {""}
+    for path in tracked:
+        parts = path.split("/")[:-1]
+        for i in range(1, len(parts) + 1):
+            dirs.add("/".join(parts[:i]))
+    found = []
+    for directory in dirs:
+        rel = f"{directory}/.gitattributes" if directory else ".gitattributes"
+        if rel in tracked:
+            continue
+        if read_worktree(root / rel) is not None:
+            found.append(rel)
+    return sorted(found, key=lambda p: (p.count("/"), p))
 
 
 def not_in_worktree(root: Path, tracked: set[str]) -> list[str]:
@@ -299,28 +341,48 @@ def discover(
     non-cone sparse checkout, and a plain `rm`. When both exist and differ,
     the worktree wins. `read_index` gives the index copy of a tracked path;
     without it a file missing from the worktree is skipped, as it was before.
+
+    An untracked or ignored one is read too, in its place by depth, because
+    git reads it (logbook#119); it comes back marked `untracked`.
     """
-    sources: list[tuple[str, str, Path, bool]] = []
+    # (display, base, path, where): "outside" files are core.attributesFile
+    # and info/attributes, whose symlinks git follows; "index" in-tree files
+    # fall back to the index copy; "untracked" ones have none to fall to.
+    sources: list[tuple[str, str, Path, str]] = []
 
     if attributes_file:
         expanded = Path(attributes_file).expanduser()
         if expanded.is_file():
-            sources.append((str(expanded), "", expanded, False))
+            sources.append((str(expanded), "", expanded, "outside"))
 
-    for rel in in_tree_sources(tracked):
+    untracked = set(untracked_sources(root, tracked))
+    in_tree = sorted(
+        set(in_tree_sources(tracked)) | untracked,
+        key=lambda p: (p.count("/"), p),
+    )
+    for rel in in_tree:
         base = rel[: -len(".gitattributes")].rstrip("/")
-        sources.append((rel, base, root / rel, True))
+        sources.append((rel, base, root / rel, "untracked" if rel in untracked else "index"))
 
     info = git_dir / "info" / "attributes"
     if info.is_file():
-        sources.append(("$GIT_DIR/info/attributes", "", info, False))
+        sources.append(("$GIT_DIR/info/attributes", "", info, "outside"))
 
     files = []
-    for rank, (display, base, path, in_index) in enumerate(sources):
-        text = read_worktree(path)
-        if text is None and in_index and read_index is not None:
+    for rank, (display, base, path, where) in enumerate(sources):
+        text = _read_followed(path) if where == "outside" else read_worktree(path)
+        if text is None and where == "index" and read_index is not None:
             text = read_index(display)
         if text is None:
             continue
-        files.append(parse(text, display, base, rank))
+        parsed = parse(text, display, base, rank)
+        parsed.untracked = where == "untracked"
+        files.append(parsed)
     return files
+
+
+def _read_followed(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None

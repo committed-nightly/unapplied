@@ -284,15 +284,27 @@ def check_unnormalized(repo: Repo, model: Model) -> list[Finding]:
             continue
         offenders.setdefault(line.location, []).append(f"{record.path} ({record.index_eol})")
 
+    untracked = _untracked_sources(model)
     for location, paths in sorted(offenders.items()):
         shown = sorted(paths)
+        if _source_of(location) in untracked:
+            # logbook#119: the best time to hear it -- the renormalize can
+            # still go into the commit that adds the rule
+            why = (
+                "this rule is not committed yet, and committing it will not "
+                "change them: run `git add --renormalize .` and commit the result with it"
+            )
+        else:
+            why = (
+                "the rule was added after they were committed and "
+                "`git add --renormalize .` was never run"
+            )
         out.append(
             Finding(
                 check="unnormalized",
                 location=location,
                 message=f"{len(paths)} file(s) this rule covers are still stored with CRLF "
-                "in the index -- the rule was added after they were committed and "
-                "`git add --renormalize .` was never run",
+                f"in the index -- {why}",
                 detail=shown,
             )
         )
@@ -317,19 +329,34 @@ def check_lfs_pointers(repo: Repo, model: Model) -> list[Finding]:
             continue
         offenders.setdefault(line.location, []).append(path)
 
+    untracked = _untracked_sources(model)
     for location, paths in sorted(offenders.items()):
         shown = sorted(paths)
+        if _source_of(location) in untracked:
+            why = (
+                "this rule is not committed yet, and committing it will not "
+                "make LFS take files that are already in"
+            )
+        else:
+            why = "the rule was added after they were committed, so LFS never took them"
         out.append(
             Finding(
                 check="lfs-not-pointer",
                 location=location,
                 message=f"{len(paths)} file(s) this rule covers are stored as their own "
-                "contents, not as LFS pointers -- the rule was added after they were "
-                "committed, so LFS never took them",
+                f"contents, not as LFS pointers -- {why}",
                 detail=shown,
             )
         )
     return out
+
+
+def _untracked_sources(model: Model) -> set[str]:
+    return {f.source for f in model.files if f.untracked}
+
+
+def _source_of(location: str) -> str:
+    return location.rpartition(":")[0]
 
 
 #: The checks that read what is stored, not just what the attributes say.

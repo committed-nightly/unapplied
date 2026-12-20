@@ -11,10 +11,18 @@ from .checks import Finding
 DETAIL_LINES = 10
 
 
-def text(findings: Iterable[Finding], out: TextIO, scanned: int, sources: list[str]) -> None:
+def text(
+    findings: Iterable[Finding],
+    out: TextIO,
+    scanned: int,
+    sources: list[str],
+    untracked: Iterable[str] = (),
+) -> None:
     findings = list(findings)
     if not findings:
-        where = ", ".join(sources) if sources else "no gitattributes files"
+        untracked = set(untracked)
+        named = [f"{s} (untracked)" if s in untracked else s for s in sources]
+        where = ", ".join(named) if named else "no gitattributes files"
         print(f"unapplied: nothing unapplied in {where} ({scanned} tracked files)", file=out)
         return
 
@@ -35,10 +43,19 @@ def text(findings: Iterable[Finding], out: TextIO, scanned: int, sources: list[s
     print(f"\n{len(findings)} finding(s): {summary}", file=out)
 
 
-def as_json(findings: Iterable[Finding], out: TextIO, scanned: int, sources: list[str]) -> None:
+def as_json(
+    findings: Iterable[Finding],
+    out: TextIO,
+    scanned: int,
+    sources: list[str],
+    untracked: Iterable[str] = (),
+) -> None:
+    untracked = set(untracked)
     payload = {
         "tracked_files": scanned,
         "sources": sources,
+        # read because git reads them, though nothing has added them
+        "untracked_sources": [s for s in sources if s in untracked],
         "findings": [
             {
                 "check": f.check,
