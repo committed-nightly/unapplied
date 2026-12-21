@@ -204,3 +204,26 @@ def test_path_with_a_newline_in_it(repo, run):
     assert code == EXIT_FINDINGS
     assert "'*.rb'" in out
     assert "'*.py'" not in out, "the newline in the path broke match resolution"
+
+
+def test_version_is_the_installed_distributions(capsys):
+    """logbook#120. That the number is the *tag* is CI's job (the `version`
+    step builds from a tagged clone and from a tarball): pytest does not
+    build. This pins the part a build cannot: --version says the installed
+    distribution's version, not a literal."""
+    from importlib.metadata import version
+
+    import pytest
+
+    with pytest.raises(SystemExit) as exit_:
+        main(["--version"])
+    assert exit_.value.code == 0
+    assert capsys.readouterr().out == f"unapplied {version('unapplied')}\n"
+
+
+def test_version_is_not_the_literal_it_used_to_be():
+    import unapplied
+
+    # Any install of a commit since v0.1.0 is past a tag, so hatch-vcs gives
+    # it a .devN or a tag version -- never a bare 0.1.0 again.
+    assert unapplied.__version__ != "0.1.0"
