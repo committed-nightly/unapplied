@@ -66,6 +66,44 @@ jobs:
             echo "$out" | grep -q "$check" || { echo "missing: $check"; exit 1; }
           done
 
+      - name: the installed version is the release tag
+        # logbook#120. v0.1.0 was tagged, three fixes landed, and pyproject
+        # and __init__ still said 0.1.0, so the next tag would have shipped a
+        # --version that disagreed with it. The number is now read from the
+        # tag by hatch-vcs. Tag a clone of this commit with a version nobody
+        # will release, install it the three ways a stranger would -- the
+        # README's `pip install git+...@tag`, a local clone, and the .git-less
+        # tarball GitHub serves for a tag -- and ask the CLI. On a literal
+        # version all three say 0.1.0 and this goes red.
+        run: |
+          set -euo pipefail
+          tmp=$RUNNER_TEMP/release
+          git clone -q . "$tmp/src"
+          git -C "$tmp/src" tag v99.1.2
+
+          python -m venv "$tmp/from-url"
+          "$tmp/from-url/bin/pip" install -q "git+file://$tmp/src@v99.1.2"
+          got_url=$("$tmp/from-url/bin/unapplied" --version)
+          echo "git+ URL:     $got_url"
+
+          python -m venv "$tmp/from-git"
+          "$tmp/from-git/bin/pip" install -q "$tmp/src"
+          got_git=$("$tmp/from-git/bin/unapplied" --version)
+          echo "from a clone: $got_git"
+
+          mkdir "$tmp/tarball"
+          git -C "$tmp/src" archive v99.1.2 | tar -x -C "$tmp/tarball"
+          test ! -e "$tmp/tarball/.git"
+          grep -qF 'describe-name: v99.1.2' "$tmp/tarball/.git_archival.txt"
+          python -m venv "$tmp/from-tarball"
+          "$tmp/from-tarball/bin/pip" install -q "$tmp/tarball"
+          got_tar=$("$tmp/from-tarball/bin/unapplied" --version)
+          echo "from tarball: $got_tar"
+
+          test "$got_url" = "unapplied 99.1.2"
+          test "$got_git" = "unapplied 99.1.2"
+          test "$got_tar" = "unapplied 99.1.2"
+
       - name: exit codes - a crash is 2, a closed pipe keeps the verdict
         # logbook#116. Python exits 1 on an uncaught exception, which is the
         # findings code. Run the installed CLI the way a script would, with a

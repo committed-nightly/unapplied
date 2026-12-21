@@ -1,10 +1,13 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "unapplied"
-version = "0.1.0"
+# logbook#120: the version is the release tag, read by hatch-vcs at build time.
+# A version written here has to be remembered at every release; after v0.1.0
+# it was not, and three fixes went out still calling themselves 0.1.0.
+dynamic = ["version"]
 description = "Find the .gitattributes rules git never applied: patterns that match nothing, assignments a later line overrides, drivers that do not exist, and files committed before the rule arrived."
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -29,6 +32,9 @@ unapplied = "unapplied.cli:main"
 
 [project.urls]
 Source = "https://github.com/committed-nightly/unapplied"
+
+[tool.hatch.version]
+source = "vcs"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/unapplied"]

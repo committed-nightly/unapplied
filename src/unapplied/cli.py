@@ -10,7 +10,7 @@ import traceback
 from collections.abc import Callable
 from pathlib import Path
 
-from . import attrfile, checks, report
+from . import __version__, attrfile, checks, report
 from .gitrepo import BadPath, GitFailed, NotARepository, Repo
 from .match import ProbeFailed, resolve_matches
 
@@ -50,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the check names and exit",
     )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     return parser
 
 

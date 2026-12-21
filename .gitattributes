@@ -1,3 +1,5 @@
 # This repository's own attributes, which the CI dogfood step runs against.
 * text=auto eol=lf
 *.py text diff=python
+# GitHub's tarball of a tag has no .git; hatch-vcs reads the tag from here.
+.git_archival.txt export-subst
