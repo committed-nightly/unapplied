@@ -23,12 +23,24 @@ Python 3.10 or newer, and git on your `PATH`.
 
 ```
 pip install git+https://github.com/committed-nightly/unapplied
+unapplied --version
 ```
+
+Add `@<tag>` to the URL for a release rather than `main`. `--version` exists
+from the first release after v0.1.0.
+
+The version is the git tag, read at build time, so an install of a tag says
+that tag's number and a commit after it says something like
+`0.1.1.dev4+gc79ede2`. That holds for GitHub's tarball of a tag too, which has
+no `.git` and carries the tag in `.git_archival.txt` instead. The one
+exception is a shallow clone without tags, `actions/checkout`'s default,
+which has nothing to read and says `0.1.dev1+g…`; fetch tags
+(`fetch-depth: 0`) if the number matters there.
 
 ## Usage
 
 ```
-unapplied [PATH] [--only CHECK] [--skip CHECK] [--json]
+unapplied [PATH] [--only CHECK] [--skip CHECK] [--json] [--version]
 ```
 
 Exit status is `0` when nothing is unapplied, `1` when there are findings, `2`
@@ -96,6 +108,21 @@ alone.
 
 This distinction is the reason `never-matches` is quiet on Symfony, which has
 211 `.gitattributes` files almost entirely made of `/Tests export-ignore`.
+
+### On `never-matches`
+
+"Tracked" means in the index, so a rule written ahead of the file it is for
+is reported until that file is `git add`ed, even though the file is sitting in
+the worktree. This repository got that finding about itself: adding
+`.git_archival.txt export-subst` to `.gitattributes` before `git add
+.git_archival.txt` gave
+
+```
+.gitattributes:5: never-matches: pattern '.git_archival.txt' matches nothing tracked (23 files and their directories)
+```
+
+and staging the file cleared it. Committing is not needed; the index is
+what counts.
 
 ## How it decides
 
